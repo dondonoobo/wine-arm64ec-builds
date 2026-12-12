@@ -12,6 +12,8 @@
 
 - 毎日 10:17（日本時間）に最新安定版を確認
 - 変更がある場合だけ FEX・LLVM-MinGW・Wine を ARM64 でビルド
+- Wine は `i386,x86_64,aarch64,arm64ec` を有効化し、32bit x86 アプリにも対応
+- FEX ネイティブ実行環境に加え、FEX 公式手順で `libwow64fex`・`libarm64ecfex` もビルド
 - GitHub Release に ARM64EC アーカイブと SHA-256 を公開
 - VPS1・VPS2 へ順番にデプロイ
 - 成功した場合だけ `.wine-fex-versions` を更新

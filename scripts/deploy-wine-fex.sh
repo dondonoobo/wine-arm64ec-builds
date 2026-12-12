@@ -32,6 +32,20 @@ chown -R root:root "$STAGE"
 test -x "$STAGE/opt/wine-arm64ec/bin/wine"
 test -x "$STAGE/opt/fex-emu/bin/FEX"
 test -x "$STAGE/opt/fex-emu/bin/FEXGetConfig"
+# ARM64X/ARM64EC DLL は aarch64-windows に入る
+for arch in i386-windows x86_64-windows aarch64-windows; do
+  test -s "$STAGE/opt/wine-arm64ec/lib/wine/$arch/kernel32.dll"
+done
+for module in libwow64fex.dll libarm64ecfex.dll; do
+  test -s "$STAGE/opt/wine-arm64ec/lib/wine/aarch64-windows/$module"
+done
+for module in libwow64fex.so libarm64ecfex.so; do
+  test -s "$STAGE/opt/wine-arm64ec/lib/wine/aarch64-unix/$module"
+done
+cmp -s "$STAGE/opt/wine-arm64ec/lib/wine/aarch64-windows/libwow64fex.dll" \
+  "$STAGE/opt/wine-arm64ec/lib/wine/aarch64-windows/xtajit.dll"
+cmp -s "$STAGE/opt/wine-arm64ec/lib/wine/aarch64-windows/libarm64ecfex.dll" \
+  "$STAGE/opt/wine-arm64ec/lib/wine/aarch64-windows/xtajit64.dll"
 
 PREVIOUS_WINE="$(readlink -f /opt/wine-arm64ec-current 2>/dev/null || true)"
 PREVIOUS_FEX="$(readlink -f /opt/fex-emu-current 2>/dev/null || true)"
@@ -64,9 +78,16 @@ for name in FEX FEXBash FEXInterpreter FEXRootFSFetcher FEXGetConfig; do
   fi
 done
 
+cleanup_smoke() {
+  HOME=/tmp/wine-fex-smoke-home WINEPREFIX=/tmp/wine-fex-smoke-prefix \
+    /opt/wine-arm64ec-current/bin/wineserver -k >/dev/null 2>&1 || true
+  rm -rf /tmp/wine-fex-smoke-home /tmp/wine-fex-smoke-prefix
+}
+
 restore_previous() {
   trap - ERR
   echo "Deployment failed. Restoring the previous Wine/FEX installation." >&2
+  cleanup_smoke
   rm -rf -- "$WINE_FINAL" "$FEX_FINAL"
   if [[ -d "$WINE_BACKUP" ]]; then
     mv "$WINE_BACKUP" "$WINE_FINAL"
@@ -92,9 +113,17 @@ install -d -m 755 /tmp/wine-fex-smoke-home /tmp/wine-fex-smoke-prefix
 HOME=/tmp/wine-fex-smoke-home WINEPREFIX=/tmp/wine-fex-smoke-prefix WINEDEBUG=-all DISPLAY= \
   LD_LIBRARY_PATH="/opt/wine-arm64ec-current/lib/wine/aarch64-unix:/opt/wine-arm64ec-current/lib" \
   timeout 900 /opt/wine-arm64ec-current/bin/wine cmd /c ver | grep -F 'Microsoft Windows'
-rm -rf /tmp/wine-fex-smoke-home /tmp/wine-fex-smoke-prefix
+# MT4 などの 32bit x86 アプリに必要な WOW64/FEX パスも実際に起動して確認
+HOME=/tmp/wine-fex-smoke-home WINEPREFIX=/tmp/wine-fex-smoke-prefix WINEDEBUG=-all DISPLAY= \
+  LD_LIBRARY_PATH="/opt/wine-arm64ec-current/lib/wine/aarch64-unix:/opt/wine-arm64ec-current/lib" \
+  timeout 300 /opt/wine-arm64ec-current/bin/wine 'C:\windows\syswow64\cmd.exe' /c ver \
+  | grep -F 'Microsoft Windows'
+HOME=/tmp/wine-fex-smoke-home WINEPREFIX=/tmp/wine-fex-smoke-prefix WINEDEBUG=-all DISPLAY= \
+  LD_LIBRARY_PATH="/opt/wine-arm64ec-current/lib/wine/aarch64-unix:/opt/wine-arm64ec-current/lib" \
+  timeout 300 /opt/wine-arm64ec-current/bin/wine \
+  /opt/wine-arm64ec-current/lib/wine/x86_64-windows/cmd.exe /c ver | grep -F 'Microsoft Windows'
+cleanup_smoke
 
 trap - ERR
-rm -rf -- "$WINE_BACKUP" "$FEX_BACKUP"
 rm -f -- "$ARCHIVE" "$CHECKSUM"
 echo "WINE_FEX_DEPLOY=PASS wine=$WINE_VERSION fex=$FEX_VERSION"

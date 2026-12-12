@@ -73,9 +73,74 @@ DESTDIR="$PKG" cmake --install "$WORK/fex-build"
 # LLVM-MinGW を使って Wine ARM64EC をビルド
 export PATH="$WORK/src/llvm-mingw-${LLVM_TAG}-ucrt-ubuntu-22.04-aarch64/bin:$PATH"
 cd "$WORK/src/${WINE_TAG}"
-./configure --prefix=/opt/wine-arm64ec
+./configure --prefix=/opt/wine-arm64ec --enable-archs=i386,x86_64,aarch64,arm64ec
+grep -q '^PE_ARCHS =  i386 x86_64 aarch64 arm64ec$' config.status
 make -j4
 make DESTDIR="$PKG" install
+
+# FEX 公式の wine_build 手順で Wine 用 Windows/Unix モジュールをビルド
+FEX_SRC="$WORK/src/FEX-${FEX_TAG}"
+FEX_WINE_PKG="$WORK/fex-wine-pkg"
+mkdir -p "$FEX_WINE_PKG"
+for target in wow64 arm64ec; do
+  if [[ "$target" == wow64 ]]; then
+    triple=aarch64-w64-mingw32
+  else
+    triple=arm64ec-w64-mingw32
+  fi
+  cmake -S "$FEX_SRC" -B "$WORK/fex-wine-$target" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$FEX_SRC/Data/CMake/toolchain_mingw.cmake" \
+    -DMINGW_TRIPLE="$triple" \
+    -DCMAKE_INSTALL_PREFIX=/opt/wine-arm64ec \
+    -DCMAKE_INSTALL_LIBDIR=/opt/wine-arm64ec/lib/wine/aarch64-windows \
+    -DENABLE_LTO=False \
+    -DENABLE_ASSERTIONS=False \
+    -DENABLE_JEMALLOC_GLIBC_ALLOC=False \
+    -DBUILD_TESTING=False \
+    -DTUNE_ARCH=generic \
+    -DTUNE_CPU=none \
+    -DRANGES_NATIVE=OFF
+  cmake --build "$WORK/fex-wine-$target" --parallel 4
+  DESTDIR="$FEX_WINE_PKG" cmake --install "$WORK/fex-wine-$target"
+done
+CC=/usr/bin/clang CXX=/usr/bin/clang++ \
+  cmake -S "$FEX_SRC/Source/Windows/UnixLib" -B "$WORK/fex-wine-unixlib" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/opt/wine-arm64ec \
+    -DCMAKE_INSTALL_LIBDIR=/opt/wine-arm64ec/lib/wine/aarch64-unix
+cmake --build "$WORK/fex-wine-unixlib" --parallel 4
+DESTDIR="$FEX_WINE_PKG" cmake --install "$WORK/fex-wine-unixlib"
+
+# 公式 wine_dll_artifacts と同じ実行モジュールだけを Wine に追加
+for module in libwow64fex.dll libarm64ecfex.dll; do
+  install -m 755 "$FEX_WINE_PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/$module" \
+    "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/$module"
+done
+for module in libwow64fex.so libarm64ecfex.so; do
+  install -m 755 "$FEX_WINE_PKG/opt/wine-arm64ec/lib/wine/aarch64-unix/$module" \
+    "$PKG/opt/wine-arm64ec/lib/wine/aarch64-unix/$module"
+done
+# Wine は WOW64 に xtajit.dll、ARM64EC に xtajit64.dll を読み込む
+install -m 755 "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/libwow64fex.dll" \
+  "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/xtajit.dll"
+install -m 755 "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/libarm64ecfex.dll" \
+  "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/xtajit64.dll"
+
+# 32bit x86 と x86-64 の DLL も確認（ARM64X/ARM64EC は aarch64-windows に入る）
+for arch in i386-windows x86_64-windows aarch64-windows; do
+  test -s "$PKG/opt/wine-arm64ec/lib/wine/$arch/kernel32.dll"
+done
+for module in libwow64fex.dll libarm64ecfex.dll; do
+  test -s "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/$module"
+done
+for module in libwow64fex.so libarm64ecfex.so; do
+  test -s "$PKG/opt/wine-arm64ec/lib/wine/aarch64-unix/$module"
+done
+cmp -s "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/libwow64fex.dll" \
+  "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/xtajit.dll"
+cmp -s "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/libarm64ecfex.dll" \
+  "$PKG/opt/wine-arm64ec/lib/wine/aarch64-windows/xtajit64.dll"
 
 # デバッグ情報を削減
 find "$PKG/opt/fex-emu" "$PKG/opt/wine-arm64ec/lib" -type f \
@@ -92,6 +157,7 @@ install -d "$PKG/opt/wine-arm64ec/share/wine-arm64ec-builds"
   echo "fex=$FEX_TAG"
   echo "llvm_mingw=$LLVM_TAG"
   echo "architecture=aarch64"
+  echo "wine_archs=i386,x86_64,aarch64,arm64ec"
 } > "$PKG/opt/wine-arm64ec/share/wine-arm64ec-builds/BUILD_INFO"
 
 # 梱包前のバージョンとアーキテクチャを確認
@@ -99,6 +165,22 @@ file "$PKG/opt/wine-arm64ec/bin/wine" | grep -F 'ARM aarch64'
 LD_LIBRARY_PATH="$PKG/opt/wine-arm64ec/lib/wine/aarch64-unix:$PKG/opt/wine-arm64ec/lib" \
   "$PKG/opt/wine-arm64ec/bin/wine" --version | grep -F "wine-${WINE_VERSION}"
 "$PKG/opt/fex-emu/bin/FEXGetConfig" --version | grep -F "$FEX_VERSION"
+
+# ARM64・32bit x86・x86-64 を一時 Prefix で起動確認（ユーザーの Prefix は使わない）
+install -d "$WORK/smoke-home" "$WORK/smoke-prefix"
+export LD_LIBRARY_PATH="$PKG/opt/wine-arm64ec/lib/wine/aarch64-unix:$PKG/opt/wine-arm64ec/lib"
+HOME="$WORK/smoke-home" WINEPREFIX="$WORK/smoke-prefix" WINEDEBUG=-all DISPLAY= \
+  timeout 900 "$PKG/opt/wine-arm64ec/bin/wine" cmd /c ver | grep -F 'Microsoft Windows'
+HOME="$WORK/smoke-home" WINEPREFIX="$WORK/smoke-prefix" WINEDEBUG=-all DISPLAY= \
+  timeout 300 "$PKG/opt/wine-arm64ec/bin/wine" 'C:\windows\syswow64\cmd.exe' /c ver \
+  | grep -F 'Microsoft Windows'
+HOME="$WORK/smoke-home" WINEPREFIX="$WORK/smoke-prefix" WINEDEBUG=-all DISPLAY= \
+  timeout 300 "$PKG/opt/wine-arm64ec/bin/wine" \
+  "$PKG/opt/wine-arm64ec/lib/wine/x86_64-windows/cmd.exe" /c ver | grep -F 'Microsoft Windows'
+HOME="$WORK/smoke-home" WINEPREFIX="$WORK/smoke-prefix" \
+  "$PKG/opt/wine-arm64ec/bin/wineserver" -k || true
+rm -rf "$WORK/smoke-home" "$WORK/smoke-prefix"
+unset LD_LIBRARY_PATH
 
 cd "$WORK"
 tar -C "$PKG" -cJf "$WORK/$ARCHIVE" opt

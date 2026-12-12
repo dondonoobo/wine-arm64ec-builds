@@ -102,7 +102,7 @@ LD_LIBRARY_PATH="$PKG/opt/wine-arm64ec/lib/wine/aarch64-unix:$PKG/opt/wine-arm64
 
 cd "$WORK"
 tar -C "$PKG" -cJf "$WORK/$ARCHIVE" opt
-sha256sum "$WORK/$ARCHIVE" > "$WORK/$ARCHIVE.sha256"
+sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
 mkdir -p "${GITHUB_WORKSPACE:-/tmp}"
 cp "$WORK/$ARCHIVE" "$WORK/$ARCHIVE.sha256" "${GITHUB_WORKSPACE:-/tmp}/"
 du -sh "$WORK/$ARCHIVE"

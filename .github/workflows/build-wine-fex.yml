@@ -1,0 +1,261 @@
+name: build-wine-fex-arm64ec
+
+on:
+  workflow_dispatch:
+    inputs:
+      wine_tag:
+        description: "Wineのソースタグ"
+        required: true
+        default: "wine-11.23"
+      fex_tag:
+        description: "FEXのリリースタグ"
+        required: true
+        default: "FEX-2612.1"
+      llvm_mingw_tag:
+        description: "LLVM-MinGWのリリースタグ"
+        required: true
+        default: "20261202"
+  schedule:
+    # 毎日 01:17 UTC（日本時間 10:17）に確認
+    - cron: '17 1 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wine-fex-arm64ec
+  cancel-in-progress: false
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      wine_tag: ${{ steps.version.outputs.wine_tag }}
+      fex_tag: ${{ steps.version.outputs.fex_tag }}
+      llvm_mingw_tag: ${{ steps.version.outputs.llvm_mingw_tag }}
+      build_required: ${{ steps.version.outputs.build_required }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: 対象バージョンを決定
+        id: version
+        env:
+          MANUAL_WINE_TAG: ${{ inputs.wine_tag }}
+          MANUAL_FEX_TAG: ${{ inputs.fex_tag }}
+          MANUAL_LLVM_TAG: ${{ inputs.llvm_mingw_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          STATE_FILE=.wine-fex-versions
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            WINE_TAG="$MANUAL_WINE_TAG"
+            FEX_TAG="$MANUAL_FEX_TAG"
+            LLVM_TAG="$MANUAL_LLVM_TAG"
+            REQUIRED=true
+          else
+            WINE_TAG=$(curl -fsSL https://dl.winehq.org/wine/source/11.x/ \
+              | grep -oE 'wine-11\.[0-9]+\.tar\.xz' | sed 's/\.tar\.xz$//' \
+              | sort -V | tail -n 1)
+            FEX_TAG=$(gh api repos/FEX-Emu/FEX/releases/latest --jq .tag_name)
+            LLVM_TAG=$(sed -n 's/^llvm_mingw=//p' "$STATE_FILE")
+            DEPLOYED_WINE=$(sed -n 's/^wine=//p' "$STATE_FILE")
+            DEPLOYED_FEX=$(sed -n 's/^fex=//p' "$STATE_FILE")
+            if [[ "$WINE_TAG" == "$DEPLOYED_WINE" && "$FEX_TAG" == "$DEPLOYED_FEX" ]]; then
+              REQUIRED=false
+            else
+              REQUIRED=true
+            fi
+            echo "Latest: $WINE_TAG / $FEX_TAG"
+            echo "Deployed: $DEPLOYED_WINE / $DEPLOYED_FEX"
+          fi
+          [[ "$WINE_TAG" =~ ^wine-[0-9]+\.[0-9]+$ ]]
+          [[ "$FEX_TAG" =~ ^FEX-[0-9]+\.[0-9]+$ ]]
+          [[ "$LLVM_TAG" =~ ^[0-9]{8}$ ]]
+          echo "Build required: $REQUIRED"
+          {
+            echo "wine_tag=$WINE_TAG"
+            echo "fex_tag=$FEX_TAG"
+            echo "llvm_mingw_tag=$LLVM_TAG"
+            echo "build_required=$REQUIRED"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve-version
+    if: needs.resolve-version.outputs.build_required == 'true'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 360
+    env:
+      WINE_TAG: ${{ needs.resolve-version.outputs.wine_tag }}
+      FEX_TAG: ${{ needs.resolve-version.outputs.fex_tag }}
+      LLVM_TAG: ${{ needs.resolve-version.outputs.llvm_mingw_tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/ccache
+          save-always: true
+          key: fex-ccache-${{ runner.arch }}-${{ needs.resolve-version.outputs.fex_tag }}-${{ github.sha }}
+          restore-keys: fex-ccache-${{ runner.arch }}-${{ needs.resolve-version.outputs.fex_tag }}-
+
+      - name: WineとFEXをビルド
+        run: bash scripts/build-wine-fex.sh "$WINE_TAG" "$FEX_TAG" "$LLVM_TAG"
+
+      - name: Releaseに公開（既存Releaseなら成果物を更新）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          WINE_VERSION="${WINE_TAG#wine-}"
+          FEX_VERSION="${FEX_TAG#FEX-}"
+          RELEASE_TAG="wine-${WINE_VERSION}-fex-${FEX_VERSION}"
+          ARCHIVE="${RELEASE_TAG}-arm64ec.tar.xz"
+          test -f "$ARCHIVE"
+          test -f "$ARCHIVE.sha256"
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber \
+              --repo "${{ github.repository }}"
+          else
+            gh release create "$RELEASE_TAG" "$ARCHIVE" "$ARCHIVE.sha256" \
+              --repo "${{ github.repository }}" \
+              --title "$RELEASE_TAG (ARM64EC)" \
+              --notes "Official Wine $WINE_TAG and FEX $FEX_TAG, built for Linux ARM64. Wine Prefixes and user data are not included."
+          fi
+
+  deploy:
+    needs: [resolve-version, build]
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        vps:
+          - name: vps1
+            host_secret: VPS_HOST
+            user_secret: VPS_USER
+            port_secret: VPS_PORT
+            ssh_key_secret: VPS_SSH_KEY
+            host_key_secret: VPS_HOST_KEY
+          - name: vps2
+            host_secret: VPS2_HOST
+            user_secret: VPS2_USER
+            port_secret: VPS2_PORT
+            ssh_key_secret: VPS2_SSH_KEY
+            host_key_secret: VPS2_HOST_KEY
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      WINE_TAG: ${{ needs.resolve-version.outputs.wine_tag }}
+      FEX_TAG: ${{ needs.resolve-version.outputs.fex_tag }}
+      VPS_HOST: ${{ secrets[matrix.vps.host_secret] }}
+      VPS_USER: ${{ secrets[matrix.vps.user_secret] || 'ubuntu' }}
+      VPS_PORT: ${{ secrets[matrix.vps.port_secret] || '22' }}
+      VPS_SSH_KEY: ${{ secrets[matrix.vps.ssh_key_secret] }}
+      VPS_HOST_KEY: ${{ secrets[matrix.vps.host_key_secret] }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Tailscaleに接続
+        uses: tailscale/github-action@v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: ${{ secrets.VPS_HOST }}
+
+      - name: Release成果物を取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          WINE_VERSION="${WINE_TAG#wine-}"
+          FEX_VERSION="${FEX_TAG#FEX-}"
+          RELEASE_TAG="wine-${WINE_VERSION}-fex-${FEX_VERSION}"
+          gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" \
+            --pattern "${RELEASE_TAG}-arm64ec.tar.xz*" --dir dist
+          ls -lh dist
+
+      - name: VPS用のSSH設定
+        run: |
+          set -euo pipefail
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9._-]+$ ]]
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$VPS_PORT" =~ ^[0-9]+$ ]]
+          (( VPS_PORT >= 1 && VPS_PORT <= 65535 ))
+          [[ "$VPS_HOST_KEY" == ssh-ed25519\ * ]]
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$HOME/.ssh/blender-vps-deploy"
+          chmod 600 "$HOME/.ssh/blender-vps-deploy"
+          if [[ "$VPS_PORT" == 22 ]]; then
+            KNOWN_HOST="$VPS_HOST"
+          else
+            KNOWN_HOST="[$VPS_HOST]:$VPS_PORT"
+          fi
+          printf '%s %s\n' "$KNOWN_HOST" "$VPS_HOST_KEY" > "$HOME/.ssh/known_hosts"
+          cat > "$HOME/.ssh/config" <<EOF
+          Host wine-vps
+            HostName $VPS_HOST
+            User $VPS_USER
+            Port $VPS_PORT
+            IdentityFile $HOME/.ssh/blender-vps-deploy
+            IdentitiesOnly yes
+            BatchMode yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile $HOME/.ssh/known_hosts
+            ConnectTimeout 20
+          EOF
+          chmod 600 "$HOME/.ssh/config" "$HOME/.ssh/known_hosts"
+
+      - name: VPS接続とsudo権限を確認
+        run: ssh wine-vps 'sudo -n true && echo DEPLOY_SSH_OK'
+
+      - name: 成果物とデプロイスクリプトを転送
+        run: |
+          set -euo pipefail
+          scp dist/* scripts/deploy-wine-fex.sh wine-vps:/tmp/
+
+      - name: VPSへインストール
+        run: |
+          set -euo pipefail
+          WINE_VERSION="${WINE_TAG#wine-}"
+          FEX_VERSION="${FEX_TAG#FEX-}"
+          ssh wine-vps \
+            "sudo -n bash /tmp/deploy-wine-fex.sh '$WINE_VERSION' '$FEX_VERSION'"
+
+  record-version:
+    needs: [resolve-version, deploy]
+    if: needs.deploy.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      WINE_TAG: ${{ needs.resolve-version.outputs.wine_tag }}
+      FEX_TAG: ${{ needs.resolve-version.outputs.fex_tag }}
+      LLVM_TAG: ${{ needs.resolve-version.outputs.llvm_mingw_tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: デプロイ成功版を記録
+        run: |
+          set -euo pipefail
+          STATE_FILE=.wine-fex-versions
+          CURRENT_WINE=$(sed -n 's/^wine=//p' "$STATE_FILE")
+          CURRENT_FEX=$(sed -n 's/^fex=//p' "$STATE_FILE")
+          CURRENT_LLVM=$(sed -n 's/^llvm_mingw=//p' "$STATE_FILE")
+          if [[ "$CURRENT_WINE" == "$WINE_TAG" && "$CURRENT_FEX" == "$FEX_TAG" && "$CURRENT_LLVM" == "$LLVM_TAG" ]]; then
+            echo "Deployed versions are already recorded"
+            exit 0
+          fi
+          {
+            echo "wine=$WINE_TAG"
+            echo "fex=$FEX_TAG"
+            echo "llvm_mingw=$LLVM_TAG"
+          } > "$STATE_FILE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$STATE_FILE"
+          git commit -m "Update deployed Wine/FEX versions"
+          git push

@@ -3,6 +3,11 @@ name: build-wine-fex-arm64ec
 on:
   workflow_dispatch:
     inputs:
+      force_build:
+        description: "更新がなくても指定タグを強制ビルド"
+        required: false
+        type: boolean
+        default: false
       wine_tag:
         description: "Wineのソースタグ"
         required: true
@@ -41,6 +46,7 @@ jobs:
       - name: 対象バージョンを決定
         id: version
         env:
+          FORCE_BUILD: ${{ inputs.force_build }}
           MANUAL_WINE_TAG: ${{ inputs.wine_tag }}
           MANUAL_FEX_TAG: ${{ inputs.fex_tag }}
           MANUAL_LLVM_TAG: ${{ inputs.llvm_mingw_tag }}
@@ -48,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           STATE_FILE=.wine-fex-versions
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$FORCE_BUILD" == "true" ]]; then
             WINE_TAG="$MANUAL_WINE_TAG"
             FEX_TAG="$MANUAL_FEX_TAG"
             LLVM_TAG="$MANUAL_LLVM_TAG"

@@ -12,6 +12,7 @@
 
 - 毎時17分に最新安定版を確認
 - 定期確認では、Wine または FEX に変更がある場合だけ FEX・LLVM-MinGW・Wine を ARM64 でビルド
+- 手動実行も既定では更新時だけビルドし、`force_build=true` の場合は指定タグを強制再ビルド
 - Wine は `i386,x86_64,aarch64,arm64ec` を有効化し、32bit x86 アプリにも対応
 - FEX ネイティブ実行環境に加え、FEX 公式手順で `libwow64fex`・`libarm64ecfex` もビルド
 - GitHub Release に ARM64EC アーカイブと SHA-256 を公開

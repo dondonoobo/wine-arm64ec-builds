@@ -47,6 +47,22 @@ cmp -s "$STAGE/opt/wine-arm64ec/lib/wine/aarch64-windows/libwow64fex.dll" \
 cmp -s "$STAGE/opt/wine-arm64ec/lib/wine/aarch64-windows/libarm64ecfex.dll" \
   "$STAGE/opt/wine-arm64ec/lib/wine/aarch64-windows/xtajit64.dll"
 
+# Neoverse N1 非対応の SVE を含むパッケージは適用しない
+while IFS= read -r -d '' binary; do
+  if ! file -b "$binary" | grep -q 'ELF 64-bit.*ARM aarch64'; then
+    continue
+  fi
+  sve_count="$(objdump -d "$binary" | awk '
+    /^[[:space:]]*[0-9a-f]+:/ && /[[:space:]]z[0-9]+\.[bhsd]([[:space:],]|$)/ { count++ }
+    END { print count + 0 }
+  ')"
+  if (( sve_count > 0 )); then
+    echo "SVE instructions found in Neoverse N1 package: $binary ($sve_count)" >&2
+    exit 1
+  fi
+done < <(find "$STAGE/opt/fex-emu/bin" "$STAGE/opt/fex-emu/lib" -type f -print0)
+echo 'FEX_SVE_CHECK=PASS'
+
 PREVIOUS_WINE="$(readlink -f /opt/wine-arm64ec-current 2>/dev/null || true)"
 PREVIOUS_FEX="$(readlink -f /opt/fex-emu-current 2>/dev/null || true)"
 if [[ -z "$PREVIOUS_WINE" && -d /opt/wine-arm64ec ]]; then

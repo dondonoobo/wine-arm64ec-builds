@@ -66,6 +66,8 @@ CC=clang CXX=clang++ cmake -S "FEX-${FEX_TAG}" -B "$WORK/fex-build" -G Ninja \
   -DENABLE_ASSERTIONS=False \
   -DBUILD_FEXCONFIG=OFF \
   -DPython_EXECUTABLE=/usr/bin/python3 \
+  -DTUNE_CPU=neoverse-n1 \
+  -DTUNE_ARCH=generic \
   -DOVERRIDE_VERSION="$FEX_TAG"
 cmake --build "$WORK/fex-build" --parallel 4
 DESTDIR="$PKG" cmake --install "$WORK/fex-build"
@@ -151,6 +153,22 @@ for binary in wine wineserver widl winebuild winegcc wmc wrc winedump; do
   fi
 done
 
+# Ampere A1 / Neoverse N1 にはない SVE がランナー由来で混入していないか検査
+while IFS= read -r -d '' binary; do
+  if ! file -b "$binary" | grep -q 'ELF 64-bit.*ARM aarch64'; then
+    continue
+  fi
+  sve_count="$(objdump -d "$binary" | awk '
+    /^[[:space:]]*[0-9a-f]+:/ && /[[:space:]]z[0-9]+\.[bhsd]([[:space:],]|$)/ { count++ }
+    END { print count + 0 }
+  ')"
+  if (( sve_count > 0 )); then
+    echo "SVE instructions found in Neoverse N1 package: $binary ($sve_count)" >&2
+    exit 1
+  fi
+done < <(find "$PKG/opt/fex-emu/bin" "$PKG/opt/fex-emu/lib" -type f -print0)
+echo 'FEX_SVE_CHECK=PASS'
+
 install -d "$PKG/opt/wine-arm64ec/share/wine-arm64ec-builds"
 {
   echo "wine=$WINE_TAG"
@@ -158,6 +176,8 @@ install -d "$PKG/opt/wine-arm64ec/share/wine-arm64ec-builds"
   echo "llvm_mingw=$LLVM_TAG"
   echo "architecture=aarch64"
   echo "wine_archs=i386,x86_64,aarch64,arm64ec"
+  echo "fex_tune_cpu=neoverse-n1"
+  echo "fex_tune_arch=generic"
 } > "$PKG/opt/wine-arm64ec/share/wine-arm64ec-builds/BUILD_INFO"
 
 # 梱包前のバージョンとアーキテクチャを確認
